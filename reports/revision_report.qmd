@@ -1,0 +1,360 @@
+---
+title: "Revision Quality Report"
+subtitle: "Revision Quality Monitor"
+format:
+  html:
+    theme: cosmo
+    toc: false
+    embed-resources: true
+    css: report_styles.css
+    code-fold: false
+execute:
+  echo: false
+  warning: false
+  message: false
+  error: false
+params:
+  report_file: "report-data.rds"
+---
+
+```{r}
+#| include: false
+r <- readRDS(params$report_file)
+stopifnot(inherits(r, "revision_report_data"))
+technical <- identical(r$audience, "technical")
+portfolio <- identical(r$scope, "portfolio")
+freq_label <- function(x) ifelse(x == 12, "Monthly", ifelse(x == 4, "Quarterly", as.character(x)))
+card_grid <- function(labels, values) {
+  tags <- htmltools::tags
+  markup <- tags$div(class="rqm-cards", lapply(seq_along(labels), function(i)
+    tags$div(class="rqm-card", tags$div(class="rqm-label", labels[i]),
+      tags$div(class="rqm-value", values[i]))))
+  cat("\n\n```{=html}\n", as.character(markup), "\n```\n\n", sep="")
+}
+pretty_names <- function(x) {
+  x <- gsub("_", " ", x, fixed=TRUE)
+  paste0(toupper(substr(x,1,1)), substring(x,2))
+}
+method_names <- c(descriptive_statistics="Revision distribution", bias="Systematic bias",
+  theil="Theil U1", theil2="Theil U2", efficiencyModel1="Efficiency Model 1",
+  bg="Breusch–Godfrey", adf_previous="ADF — Previous", adf_current="ADF — Current")
+fmt <- function(x) {
+  ifelse(is.na(x) | !is.finite(x), "Unavailable", formatC(x, digits = 6, format = "fg"))
+}
+kv <- function(x) {
+  data.frame(Item = names(x), Value = vapply(x, function(y) {
+    if (!length(y) || all(is.na(y))) "Unavailable" else paste(y, collapse = ", ")
+  }, character(1)), check.names = FALSE)
+}
+tab <- function(x, scroll = FALSE) {
+  if (!nrow(x)) { cat("<p>No eligible results.</p>\n"); return(invisible(NULL)) }
+  for (j in seq_along(x)) {
+    if (is.numeric(x[[j]])) x[[j]] <- fmt(x[[j]])
+    else if (is.logical(x[[j]])) x[[j]] <- ifelse(is.na(x[[j]]), "Unavailable", ifelse(x[[j]], "Yes", "No"))
+    else x[[j]][is.na(x[[j]])] <- "Unavailable"
+  }
+  if (scroll) cat("<div class='rqm-table-scroll' role='region' aria-label='Portfolio indicators and sample eligibility' tabindex='0'>\n")
+  cat(knitr::kable(x, format = "html", escape = TRUE, row.names = FALSE), sep = "\n")
+  if (scroll) cat("</div>\n")
+  cat("\n\n")
+}
+para <- function(x) cat(as.character(htmltools::tags$p(x)), "\n\n")
+subhead <- function(x) cat(as.character(htmltools::tags$h3(x)), "\n\n")
+metric_label <- c(RMAR = "RMAR (%)", MAGR_short = "Short-term MAGR (pp)",
+                  MAGR_annual = "Annual MAGR (pp)")
+rank_view <- function(z, key, limit) {
+  if (is.null(z) || !nrow(z)) return(data.frame())
+  groups <- split(z, interaction(z$frequency, z$window_start, z$window_end, drop = TRUE))
+  z <- do.call(rbind, lapply(groups, head, n = limit))
+  out <- z[c("series_id", "frequency", "window_start", "window_end")]
+  out[[metric_label[[key]]]] <- z[[key]] * if (key == "RMAR") 100 else 1
+  out[["Eligible periods"]] <- if (key == "RMAR") z$n_level else
+    if (key == "MAGR_short") z$n_short else z$n_annual
+  out[["Requested periods"]] <- z$requested_n
+  out$frequency <- freq_label(out$frequency)
+  names(out)[1:4] <- c("Series", "Frequency", "From", "To")
+  out
+}
+# Reuse the accepted Explorer plotting adapters; no statistical recalculation.
+source("series_explorer.R", local = TRUE)
+plot_rank <- function(z, key) {
+  if (is.null(z) || !nrow(z)) return(list())
+  groups <- split(z, interaction(z$frequency, z$window_start, z$window_end, drop=TRUE))
+  lapply(groups, function(g) {
+    g <- head(g, 10L)
+    values <- g[[key]] * if (key == "RMAR") 100 else 1
+    ids <- as.character(g$series_id)
+    safe_ids <- as.character(htmltools::htmlEscape(ids))
+    p <- plotly::plot_ly(x=values, y=safe_ids, type="bar", orientation="h",
+      marker=list(color="#087F8C"), text=safe_ids,
+      hovertemplate=paste0("%{text}<br>", metric_label[[key]], ": %{x:.6g}<extra></extra>"),
+      textposition="none", height=410)
+    p <- plotly::layout(p, title=list(text=paste(metric_label[[key]], "<br><sup>",
+      freq_label(g$frequency[1]), g$window_start[1], "to", g$window_end[1], "</sup>")),
+      xaxis=list(title=metric_label[[key]],rangemode="tozero"),
+      yaxis=list(title="",categoryorder="array",categoryarray=rev(safe_ids),automargin=TRUE),
+      margin=list(l=110,r=30,t=85,b=60),showlegend=FALSE)
+    plotly::config(p,displaylogo=FALSE,responsive=TRUE)
+  })
+}
+report_chart <- function(p, title) {
+  plotly::layout(p, title=list(text=title), height=420,
+    margin=list(t=90))
+}
+
+```
+
+<div class="rqm-sticky-controls">
+<nav class="rqm-section-nav" aria-label="Report sections">
+<a href="#executive-summary">Summary</a>
+<a href="#data-and-comparison-context">Context</a>
+<a href="#validation-and-coverage">Coverage</a>
+<a href="#revision-indicators">Indicators</a>
+<a href="#statistical-diagnostics">Diagnostics</a>
+<a href="#methodology-and-references">Methodology</a>
+<a href="#reproducibility">Reproducibility</a>
+</nav>
+</div>
+<a class="rqm-back-top" href="#title-block-header">Back to Top ↑</a>
+
+# Executive summary
+
+```{r}
+#| results: asis
+para(if (portfolio) if (technical) "Portfolio Technical Report" else "Executive Summary — portfolio" else "Selected Series Technical Report")
+v <- r$validation$summary
+if (portfolio) {
+  card_grid(c("Common series", "Complete level samples", "RMAR ranking eligible", "Window mode"),
+    c(v$common_series, paste(sum(r$coverage$level_complete_n), "/", sum(r$coverage$series_n)),
+      paste(sum(r$coverage$RMAR_rank_n), "/", sum(r$coverage$series_n)), r$window_spec$mode))
+  para(paste("Input coverage:", v$eligible_level_records, "eligible level observations out of",
+    v$matched_observation_records, "matched records. This refers to the full input comparison."))
+  for (key in names(metric_label)) {
+    z <- rank_view(r$portfolio$rankings[[key]], key, 1L)
+    if (!nrow(z)) para(paste(metric_label[[key]], "— no ranking-eligible series."))
+    else for (i in seq_len(nrow(z))) para(paste(metric_label[[key]], "— highest ranked:",
+      z$Series[i], "with", trimws(fmt(z[[metric_label[[key]]]][i])),
+      "(", z$Frequency[i], z$From[i], "to", z$To[i], "). Ties may exist."))
+  }
+  para(paste("Unmatched observation records:", v$previous_only_observation_records,
+    "Previous-only and", v$current_only_observation_records, "Current-only; excluded from paired revisions."))
+} else {
+  m <- r$series$metrics
+  card_grid(c("Series", "Monitoring window", "MR (source units)", "RMAR (%)"),
+    c(r$series$id, paste(m$window_start, "to", m$window_end), trimws(fmt(m$MR)), trimws(fmt(100*m$RMAR))))
+  para(paste("Operational sample:", m$n_level, "eligible level observations out of", m$requested_n, "requested periods."))
+  sets <- if (!is.null(r$diagnostic_sets)) r$diagnostic_sets else if (!is.null(r$diagnostics)) list(r$diagnostics) else list()
+  if (length(sets)) for (d in sets) {
+    card_grid(c("Diagnostic measure", "Full-history sample", "Eligible observations"),
+      c(d$measure, paste(d$sample$start, "to", d$sample$end), d$sample$n))
+    para("The diagnostic sample is different in purpose from the monitoring window; the corresponding estimates need not agree.")
+    para(d$summary$overall)
+  }
+}
+para("Revision direction: Current minus Previous. Larger revisions are review candidates, not automatic evidence of poor statistical quality. Missing or unavailable values are not zero.")
+```
+
+# Data and comparison context
+
+```{r}
+#| results: asis
+p <- r$provenance
+p$component <- r$component_label
+
+names(p) <- pretty_names(names(p))
+tab(kv(p))
+tab(kv(list("Generated (UTC)" = r$generated_utc, "Window mode" = r$window_spec$mode,
+  "Requested custom length" = if (identical(r$window_spec$mode, "Custom")) r$window_spec$k else "Not applicable")))
+if (!portfolio) {
+  m <- r$series$metrics
+  tab(data.frame(Series=m$series_id, Frequency=freq_label(m$frequency),
+    From=m$window_start, To=m$window_end, "Requested periods"=m$requested_n,
+    check.names=FALSE))
+}
+```
+
+# Validation and coverage
+
+The following counts describe the input comparison and portfolio coverage; they are not a selected-series diagnostic sample.
+
+```{r}
+#| results: asis
+v <- r$validation$summary
+v$frequency <- freq_label(v$frequency)
+v$component <- NULL
+names(v) <- pretty_names(names(v))
+if (technical) {
+  tab(kv(v))
+  cov <- r$coverage
+  cov$frequency <- freq_label(cov$frequency)
+  names(cov) <- c("Frequency","From","To","Series","Complete level samples",
+    "RMAR eligible","Short MAGR eligible","Annual MAGR eligible")
+  tab(cov)
+} else para(paste("Ranking eligible: RMAR", sum(r$coverage$RMAR_rank_n),
+  "· Short MAGR", sum(r$coverage$short_rank_n), "· Annual MAGR", sum(r$coverage$annual_rank_n)))
+if (nrow(r$validation$warnings)) tab(r$validation$warnings) else para("No validation warnings recorded.")
+```
+
+# Revision indicators
+
+```{r}
+#| results: asis
+if (portfolio) {
+  para("Review candidates are ranked only within the same frequency and requested calendar interval. Lists use the existing engine rankings, up to ten candidates per group in technical reports and three in executive reports.")
+  for (key in names(metric_label)) {
+    subhead(metric_label[[key]])
+    tab(rank_view(r$portfolio$rankings[[key]], key, if (technical) 10L else 3L))
+  }
+  if (technical) {
+    subhead("Portfolio indicators and sample eligibility")
+    z <- r$portfolio$metrics
+    tab(data.frame(Series = z$series_id, Frequency = freq_label(z$frequency),
+      From = z$window_start, To = z$window_end, Requested = z$requested_n,
+      "RMAR (%)" = 100 * z$RMAR, "Level n" = z$n_level,
+      "RMAR ranking eligible" = z$RMAR_rank_eligible,
+      "Short MAGR (pp)" = z$MAGR_short, "Short n" = z$n_short,
+      "Short ranking eligible" = z$growth_rank_eligible_short,
+      "Annual MAGR (pp)" = z$MAGR_annual, "Annual n" = z$n_annual,
+      "Annual ranking eligible" = z$growth_rank_eligible_annual, check.names = FALSE), scroll = TRUE)
+    para("Descriptive indicators may be available even when ranking eligibility is false.")
+  }
+} else {
+  z <- r$series$indicators
+  z$value[z$metric == "RMAR"] <- 100 * z$value[z$metric == "RMAR"]
+  z$unit[z$metric == "RMAR"] <- "%"
+  z$rank_eligible <- ifelse(is.na(z$rank_eligible), "Descriptive only",
+    ifelse(z$rank_eligible, "Yes", "No"))
+  z$metric <- ifelse(z$metric=="MAGR_short","Short-term MAGR",
+    ifelse(z$metric=="MAGR_annual","Annual MAGR",z$metric))
+  names(z) <- c("Indicator","Value","Eligible periods","Requested periods","Ranking eligible","Unit")
+  tab(z)
+  subhead("Growth direction events")
+  tr <- r$series$transitions
+  tr$direction_share <- 100 * tr$direction_share
+  names(tr)[names(tr)=="direction_share"] <- "Direction share (%)"
+  tab(tr)
+  para("Sign changes include zero transitions; strict reversals exclude them. Direction share is the percentage of eligible growth pairs.")
+}
+```
+
+```{r}
+#| results: asis
+if (technical || !portfolio) para("Interactive charts use the stored monitoring data. Zooming and hiding traces do not change the analytical sample or any indicator.")
+```
+
+```{r}
+if (portfolio && technical) {
+  charts <- unlist(lapply(names(metric_label), function(key)
+    plot_rank(r$portfolio$rankings[[key]], key)), recursive=FALSE)
+  if (length(charts)) htmltools::tagList(charts)
+}
+```
+
+```{r}
+if (!portfolio) report_chart(explorer_level_plotly(r$series$levels),
+  "Previous and Current levels")
+```
+
+```{r}
+if (!portfolio) {
+  z <- r$series$levels
+  periods <- strsplit(as.character(r$series$metrics$MaxAR_periods), ";", fixed=TRUE)[[1]]
+  report_chart(explorer_revision_plotly(z, max_indices=z$index[z$period %in% periods]),
+    "Signed level revisions")
+}
+```
+
+```{r}
+if (!portfolio && technical) report_chart(explorer_growth_plotly(r$series$short_growth,
+  "short", "rates"), "Previous and Current short-term growth")
+```
+
+```{r}
+if (!portfolio && technical) report_chart(explorer_growth_plotly(r$series$short_growth,
+  "short", "revision"), "Short-term growth revisions")
+```
+
+```{r}
+if (!portfolio && technical) report_chart(explorer_growth_plotly(r$series$annual_growth,
+  "annual", "rates"), "Previous and Current annual growth")
+```
+
+```{r}
+if (!portfolio && technical) report_chart(explorer_growth_plotly(r$series$annual_growth,
+  "annual", "revision"), "Annual growth revisions")
+
+```
+
+```{r}
+#| results: asis
+if (!portfolio && technical) {
+  subhead("Revision events")
+  para("Observation-level monitoring data. Unavailable values are not zero.")
+  ev <- r$series$events
+  ev$index <- NULL
+  names(ev) <- pretty_names(names(ev))
+  tab(ev)
+}
+```
+
+# Statistical diagnostics
+
+```{r}
+#| results: asis
+if (portfolio) {
+  para("Selected-series diagnostics are outside the portfolio report scope; no bulk tests were run.")
+} else if (!length(sets)) {
+  para("No matching diagnostic results were supplied. No statistical tests were run for this report.")
+} else {
+  para("Diagnostics use full common eligible history, independently of the operational monitoring window. No gaps are compressed or imputed.")
+  for (d in sets) {
+  subhead(paste("Stored diagnostic measure:",d$measure))
+  sample_display <- d$sample
+  sample_display$frequency <- freq_label(sample_display$frequency)
+  names(sample_display) <- pretty_names(names(sample_display))
+  tab(kv(sample_display))
+  para(d$summary$overall)
+  for (key in names(d$summary$details)) {
+    subhead(key)
+    para(d$summary$details[[key]])
+  }
+  subhead("Points for further review")
+  for (x in d$summary$review) para(x)
+  subhead("Execution status")
+  tab(do.call(rbind, lapply(d$results, function(x) data.frame(
+    Method = unname(method_names[x$method]), Status = pretty_names(x$status), Reason = x$reason,
+    Warnings = x$warning_count, Input_n = x$n_input, Comparisons = x$n_comparisons))))
+  if (technical) for (x in d$results) {
+    if (is.null(x$value)) next
+    cat("<details class='rqm-details'><summary>", as.character(htmltools::htmlEscape(paste("Technical details:", method_names[x$method]))), "</summary>\n\n", sep="")
+    v <- unlist(x$value)
+    if (is.null(names(v))) names(v) <- rep(x$method, length(v))
+    values <- if (is.numeric(v)) fmt(v) else as.character(v)
+    tab(data.frame(Field = names(v), Value = values))
+    cat("</details>\n\n")
+  }
+  }
+  para("Computed means a calculation returned a result; it does not establish acceptable revision quality or valid model assumptions.")
+}
+```
+
+# Methodology and references
+
+- Level revision: Current minus Previous, in source units. MR is the signed mean; MAR is the mean absolute revision; MaxAR is the largest absolute revision.
+- RMAR (%): 100 times the sum of absolute level revisions divided by the sum of absolute Current levels on the same eligible periods.
+- MAGR (pp): mean absolute difference between Current and Previous growth rates computed within each vintage using exact calendar lags (M/M or Q/Q; Y/Y).
+- Rankings require complete requested samples and applicable denominator conditions; missing or ineligible results are not zero.
+- Statistical inference is specification-dependent. The bias dependence adjustment is not a general HAC correction; overlapping annual growth can induce dependence. Theil U2's benchmark is not a quality threshold. Individual regression tests do not constitute a joint efficiency verdict.
+
+Sources: [OECD revision indicators (2018)](https://one.oecd.org/document/SDD/CSSP/WPNA%282018%292/En/pdf), [ESS Guidelines on Seasonal Adjustment (2024)](https://ec.europa.eu/eurostat/web/products-manuals-and-guidelines/w/ks-gq-24-012), [rjd3revisions methodology](https://rjdverse.github.io/rjd3revisions/articles/rjd3revisions.html). RMAR applied to levels and MAGR naming are project applications.
+
+# Reproducibility
+
+```{r}
+#| results: asis
+tab(kv(list("Report data schema" = r$schema_version, "R" = r$software$R)))
+if (!technical) cat("<details class='rqm-details'><summary>Software versions</summary>\n\n")
+tab(data.frame(Package = names(r$software$packages), Version = unname(r$software$packages)))
+if (!technical) cat("</details>\n\n")
+para("This report contains selected analysis results and may contain confidential statistical information. Share only according to applicable data policies.")
+```

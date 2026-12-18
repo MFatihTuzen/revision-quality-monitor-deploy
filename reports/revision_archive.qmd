@@ -1,0 +1,101 @@
+---
+title: "Interactive Revision Analysis Archive"
+subtitle: "Revision Quality Monitor — archived analysis snapshot"
+format:
+  html:
+    theme: cosmo
+    embed-resources: true
+    page-layout: full
+    css: report_styles.css
+execute:
+  echo: false
+  warning: false
+  message: false
+params:
+  archive_file: "archive-data.rds"
+---
+
+This file contains stored analysis results. No statistical calculations or diagnostic tests are performed when a series is selected. Store and share according to your institution's data protection policies.
+
+```{r}
+#| results: asis
+a <- readRDS(params$archive_file)
+stopifnot(inherits(a,"revision_archive_data"))
+# Escape script-breaking characters even in user-supplied series identifiers.
+payload <- jsonlite::toJSON(a, auto_unbox=TRUE, dataframe="rows", digits=NA, na="null", null="null")
+# fixed=TRUE treats replacement backslashes literally: emit exactly one JSON escape.
+payload <- gsub("<", "\\u003c", payload, fixed=TRUE)
+cat("\n\n```{=html}\n<script type='application/json' id='rqm-data'>",
+    payload, "</script>\n```\n\n", sep="")
+```
+
+<div class="rqm-sticky-controls rqm-archive-controls">
+<nav class="rqm-section-nav" aria-label="Report sections">
+<a href="#overview">Overview</a>
+<a href="#series-explorer">Series explorer</a>
+<a href="#statistical-diagnostics">Diagnostics</a>
+<a href="#methodology-and-reproducibility">Methodology</a>
+</nav>
+<div class="rqm-series-controls" role="group" aria-label="Series navigation">
+<label for="rqm-series">Select series</label>
+<input id="rqm-search" type="search" placeholder="Filter series identifiers" aria-label="Filter series identifiers">
+<select id="rqm-series" aria-label="Select series"></select>
+<button id="rqm-prev" type="button">Previous</button>
+<button id="rqm-next" type="button">Next</button>
+<span id="rqm-position" aria-live="polite"></span>
+</div>
+</div>
+<a class="rqm-back-top" href="#title-block-header">Back to Top ↑</a>
+
+## Overview
+
+<div id="rqm-context"></div>
+<div id="rqm-diagnostic-coverage"></div>
+<div id="rqm-overview"></div>
+<details><summary>Validation and coverage</summary><div id="rqm-validation"></div></details>
+
+## Series explorer
+
+<div id="rqm-indicators"></div>
+<div id="rqm-transitions"></div>
+
+<label for="rqm-measure">Measure</label>
+<select id="rqm-measure">
+<option value="level">Level</option>
+<option value="short">Short-term growth</option>
+<option value="annual">Annual growth</option>
+</select>
+
+```{r}
+#| echo: false
+# One reusable widget provides embedded Plotly dependencies and chart surface.
+p <- plotly::plot_ly(x=0,y=0,type="scatter",mode="markers",visible=FALSE)
+p <- plotly::layout(p, title="Loading stored series", height=460)
+plotly::config(p,displaylogo=FALSE,responsive=TRUE)
+```
+
+<div id="rqm-revision" style="height:380px"></div>
+
+<details><summary>Revision events</summary><div id="rqm-events"></div></details>
+
+## Statistical diagnostics
+
+<label for="rqm-diagnostic">Stored diagnostic measure</label>
+<select id="rqm-diagnostic">
+<option value="level">Level</option>
+<option value="short">Short-term growth</option>
+<option value="annual">Annual growth</option>
+</select>
+<div id="rqm-diagnostics"></div>
+
+## Methodology and reproducibility
+
+Revision = Current minus Previous. RMAR is displayed as a percentage; growth revisions and MAGR are in percentage points. Monitoring indicators use the recorded monitoring window; diagnostics use the full eligible common history for the selected measure. Rankings are restricted to comparable frequency and calendar intervals. Missing values are not zero. Larger revisions are review candidates, not automatic evidence of poor quality. No new diagnostics are run in the archive. Original vintage inputs must be retained separately for computational reproducibility.
+
+<div id="rqm-software"></div>
+
+```{r}
+#| results: asis
+# Inline trusted source code, not user-provided text.
+cat("\n\n```{=html}\n<script>\n", paste(readLines("archive.js",warn=FALSE),collapse="\n"), "\n</script>\n```\n\n",sep="")
+```
